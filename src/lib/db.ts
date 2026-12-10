@@ -1,6 +1,8 @@
 import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
+import { categorize } from "./categorize";
+import { compileRule, type NewRule, type StoredRule } from "./rules";
 import type { Transaction } from "./types";
 
 const DB_PATH = process.env.KHARCHA_DB ?? path.join(process.cwd(), "data", "kharcha.db");
@@ -39,6 +41,15 @@ CREATE TABLE IF NOT EXISTS transactions (
 CREATE INDEX IF NOT EXISTS idx_tx_date ON transactions(date);
 CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category);
 CREATE INDEX IF NOT EXISTS idx_tx_counterparty ON transactions(counterparty);
+
+CREATE TABLE IF NOT EXISTS rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  pattern TEXT NOT NULL,
+  match_type TEXT NOT NULL CHECK (match_type IN ('contains', 'regex')),
+  category TEXT NOT NULL,
+  direction TEXT CHECK (direction IN ('debit', 'credit')),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 `;
 
 export function getDb(): Database.Database {
@@ -170,4 +181,80 @@ export function setCategory(hash: string, category: string): void {
   getDb()
     .prepare("UPDATE transactions SET category = ?, category_locked = 1 WHERE hash = ?")
     .run(category, hash);
+}
+
+// ---------------------------------------------------------------------------
+// User category rules
+// ---------------------------------------------------------------------------
+
+interface RuleRow {
+  id: number;
+  pattern: string;
+  match_type: StoredRule["matchType"];
+  category: StoredRule["category"];
+  direction: StoredRule["direction"];
+  created_at: string;
+}
+
+/** Newest first: a rule you add later wins over an older one that also matches. */
+export function listRules(): StoredRule[] {
+  return (getDb().prepare("SELECT * FROM rules ORDER BY id DESC").all() as RuleRow[]).map((r) => ({
+    id: r.id,
+    pattern: r.pattern,
+    matchType: r.match_type,
+    category: r.category,
+    direction: r.direction,
+    createdAt: r.created_at,
+  }));
+}
+
+export function userRules() {
+  return listRules().map(compileRule);
+}
+
+export function addRule(rule: NewRule): number {
+  const res = getDb()
+    .prepare("INSERT INTO rules (pattern, match_type, category, direction) VALUES (?, ?, ?, ?)")
+    .run(rule.pattern, rule.matchType, rule.category, rule.direction);
+  return Number(res.lastInsertRowid);
+}
+
+export function deleteRule(id: number): void {
+  getDb().prepare("DELETE FROM rules WHERE id = ?").run(id);
+}
+
+/** How many stored transactions a rule would match (for the rules list). */
+export function countMatches(rule: NewRule): number {
+  const compiled = compileRule(rule);
+  return allTransactions().filter((t) => {
+    if (compiled.direction === "debit" && t.amountPaise >= 0) return false;
+    if (compiled.direction === "credit" && t.amountPaise < 0) return false;
+    const text = [t.description, t.upi?.name, t.upi?.vpa, t.upi?.note].filter(Boolean).join(" ");
+    return compiled.pattern.test(text);
+  }).length;
+}
+
+/**
+ * Re-run categorisation over every stored transaction using the current rules.
+ * Transactions whose category you changed by hand (category_locked = 1) are left alone.
+ * Returns how many transactions changed category.
+ */
+export function recategorizeAll(): number {
+  const d = getDb();
+  const rules = userRules();
+  const rows = d.prepare("SELECT * FROM transactions WHERE category_locked = 0").all() as Row[];
+  const update = d.prepare("UPDATE transactions SET category = ? WHERE hash = ?");
+
+  return d.transaction(() => {
+    let changed = 0;
+    for (const row of rows) {
+      const tx = fromRow(row);
+      const next = categorize(tx, tx.upi, rules);
+      if (next !== tx.category) {
+        update.run(next, tx.hash);
+        changed++;
+      }
+    }
+    return changed;
+  })();
 }

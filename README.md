@@ -18,6 +18,7 @@ Most expense trackers rely on reading your SMS or linking your bank account, or 
 - A **UPI description parser** that pulls out the payee name, UPI ID, 12-digit reference number and note from all the common layouts.
 - **Rule-based categorisation** that knows Indian merchants (Swiggy, Zomato, Blinkit, Zepto, Zerodha, BESCOM and more). Payments to phone-number UPI IDs are tagged as transfers to people.
 - **Idempotent imports.** Each transaction gets a fingerprint, so re-importing a statement never double-counts. Two genuinely identical payments on the same day still count separately.
+- **Category rules you can edit in the app** (the Rules page). For example, file your landlord's UPI ID under Rent or the local kirana store under Groceries. Your rules run before the built-in ones, newer rules win over older ones, and you can match plain text or a regular expression, for money in, money out or both. Adding or deleting a rule re-categorises past transactions, but never ones whose category you changed by hand.
 - **Recurring payment detection** for weekly, monthly, quarterly and yearly schedules, with tolerance for small price changes.
 - A **monthly dashboard** showing money in and out, spending by category, recurring payments and a transactions table where you can change any category.
 - Amounts are stored as **integer paise**, so there are no floating-point rounding errors.
@@ -45,7 +46,8 @@ src/lib/
   parsers/profiles.ts   per-bank column aliases
   parsers/csv.ts        header detection + row parsing
   upi.ts                UPI narration parser, counterparty normalisation
-  categorize.ts         category rules
+  categorize.ts         built-in category rules
+  rules.ts              user rule validation + compilation
   dedupe.ts             transaction fingerprints
   recurring.ts          subscription / SIP / EMI detection
   db.ts                 SQLite schema + queries
@@ -57,7 +59,8 @@ fixtures/               synthetic sample statements used by tests
 
 - [ ] **PDF statement import.** Many banks only email password-protected PDFs. Extract the tables with `pdfjs-dist` and handle the password.
 - [ ] **Credit card statements**, which use different columns and have "Cr" suffixes for refunds.
-- [ ] **User-defined category rules** that can be edited in the UI, stored in SQLite and applied before the built-in rules. Include a button to re-categorise past transactions.
+- [x] **User-defined category rules**, edited in the UI and stored in SQLite.
+- [ ] **"Make a rule from this"**: create a rule straight from a transaction when you change its category.
 - [ ] **Monthly budgets** per category, with progress bars and alerts when spending goes over.
 - [ ] **Transfers between your own accounts**, matched across banks so they don't count as spending.
 - [ ] **Charts**, such as a 12-month spending trend and a category breakdown.
