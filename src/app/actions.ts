@@ -4,30 +4,46 @@ import { revalidatePath } from "next/cache";
 import { CATEGORIES } from "@/lib/categorize";
 import { addRule, deleteRule, recategorizeAll, saveImport, setCategory, userRules } from "@/lib/db";
 import { enrich } from "@/lib/enrich";
-import { parseStatementCsv, StatementParseError } from "@/lib/parsers/csv";
+import { parseStatementCsv, StatementParseError, type ParseResult } from "@/lib/parsers/csv";
+import { parseStatementPdf, PdfPasswordError } from "@/lib/parsers/pdf";
 import { RuleValidationError, validateRule } from "@/lib/rules";
 import type { BankId } from "@/lib/types";
 
 export interface ImportState {
   ok: boolean;
   message: string;
+  /** Set when a PDF is locked, so the form can highlight the password field */
+  needsPassword?: boolean;
   details?: { bank: string; parsed: number; inserted: number; duplicates: number; skipped: number };
 }
 
-const MAX_BYTES = 5 * 1024 * 1024;
+const MAX_BYTES = 10 * 1024 * 1024;
 
 export async function importStatement(_prev: ImportState | null, form: FormData): Promise<ImportState> {
   const file = form.get("file");
   const bank = (form.get("bank") as string) || undefined;
 
-  if (!(file instanceof File) || file.size === 0) return { ok: false, message: "Choose a CSV file first." };
-  if (file.size > MAX_BYTES) return { ok: false, message: "File is larger than 5 MB." };
-  if (!/\.csv$/i.test(file.name)) {
-    return { ok: false, message: "Only CSV is supported right now. Export your statement as CSV from netbanking." };
+  if (!(file instanceof File) || file.size === 0) return { ok: false, message: "Choose a statement file first." };
+  if (file.size > MAX_BYTES) return { ok: false, message: "File is larger than 10 MB." };
+
+  const isPdf = /\.pdf$/i.test(file.name) || file.type === "application/pdf";
+  const isCsv = /\.csv$/i.test(file.name);
+  if (!isPdf && !isCsv) {
+    return { ok: false, message: "Upload a CSV or PDF statement downloaded from your bank's netbanking." };
   }
 
   try {
-    const result = parseStatementCsv(await file.text(), bank as BankId | undefined);
+    let result: ParseResult;
+    if (isPdf) {
+      // The password is only used to open the file. It is never stored or logged.
+      const password = (form.get("password") as string | null) ?? undefined;
+      result = await parseStatementPdf(new Uint8Array(await file.arrayBuffer()), {
+        password,
+        preferredBank: bank as BankId | undefined,
+      });
+    } else {
+      result = parseStatementCsv(await file.text(), bank as BankId | undefined);
+    }
     const txs = enrich(result.transactions, userRules());
     const inserted = saveImport(file.name, result.bank, txs, result.skipped.length);
     revalidatePath("/");
@@ -43,8 +59,9 @@ export async function importStatement(_prev: ImportState | null, form: FormData)
       },
     };
   } catch (err) {
+    if (err instanceof PdfPasswordError) return { ok: false, message: err.message, needsPassword: true };
     if (err instanceof StatementParseError) return { ok: false, message: err.message };
-    console.error(err);
+    console.error("Import failed:", err instanceof Error ? err.message : err);
     return { ok: false, message: "Something went wrong while importing. Check the server logs." };
   }
 }

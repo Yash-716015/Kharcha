@@ -44,7 +44,7 @@ function mapColumns(headers: string[], profile: BankProfile): ColumnMap | null {
  * Statements usually start with several rows of account details before the
  * real header. Scan the first rows for one that matches a bank profile.
  */
-function detectHeader(
+export function detectHeader(
   rows: string[][],
   preferred?: BankId,
 ): { headerRow: number; profile: BankProfile; map: ColumnMap } | null {
@@ -66,13 +66,22 @@ const cell = (row: string[], idx: number | undefined) =>
   idx === undefined ? "" : (row[idx] ?? "").trim();
 
 export function parseStatementCsv(text: string, preferredBank?: BankId): ParseResult {
-  const { data } = Papa.parse<string[]>(text.replace(/^﻿/, ""), { skipEmptyLines: true });
-  const rows = data.map((r) => r.map((c) => String(c ?? "")));
+  const { data } = Papa.parse<string[]>(text.replace(/^\uFEFF/, ""), { skipEmptyLines: true });
+  return parseStatementRows(
+    data.map((r) => r.map((c) => String(c ?? ""))),
+    preferredBank,
+  );
+}
 
+/**
+ * Parse a statement that has already been split into rows of cells.
+ * Shared by the CSV parser and the PDF table extractor.
+ */
+export function parseStatementRows(rows: string[][], preferredBank?: BankId): ParseResult {
   const detected = detectHeader(rows, preferredBank);
   if (!detected) {
     throw new StatementParseError(
-      "Couldn't find a transaction header row. Is this a supported bank's CSV export?",
+      "Couldn't find a transaction header row. Is this a statement from a supported bank?",
     );
   }
   const { headerRow, profile, map } = detected;
